@@ -139,7 +139,7 @@ the old one aside is always a deliberate manual step.
 
 Physical backups can only be restored by the same PostgreSQL major version
 (this is true of every physical backup tool). The major version is pinned by
-the image tag in `Dockerfile` (`postgres:18`), so the git history records
+the image tag in `Dockerfile` (`postgres:18.x`), so the git history records
 which version each backup belongs to: to restore an old backup, check out a
 commit with the matching tag.
 

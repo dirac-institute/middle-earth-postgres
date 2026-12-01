@@ -2,10 +2,20 @@
 # endpoint). The db, backup and monitor containers all run this image; they
 # differ only in entrypoint and mounts (see compose.yaml).
 #
-# The major version is pinned by the tag. Physical backups can only be
-# restored by the same major version, so changing this tag is a major-version
-# upgrade -- see BACKUP.md before touching it.
-FROM docker.io/library/postgres:18
+# The tag pins the exact minor release, so the git history records which
+# PostgreSQL each deployment ran, and a security release is a reviewed change
+# here instead of whatever `postgres:18` pointed to when the image was last
+# built. (A floating tag is never refreshed by `podman compose up --build`:
+# podman reuses the base image it already has.)
+#
+# Bumping the minor version (18.7 -> 18.8) is routine: see "Minor-version
+# updates" in DEPLOY.md. Changing the major version (18 -> 19) is not --
+# physical backups can only be restored by the same major version; see
+# BACKUP.md before touching it.
+#
+# 18.7 fixes CVE-2026-6460 (arbitrary code execution by any role that can
+# create objects) and 51 other CVEs; anything older is vulnerable.
+FROM docker.io/library/postgres:18.7
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends pgbackrest jq python3 && \
