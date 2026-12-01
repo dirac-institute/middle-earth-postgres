@@ -54,13 +54,39 @@ podman compose up -d --build --force-recreate
 `--force-recreate` matters: podman-compose rebuilds the image on `--build`
 but keeps running the old containers unless told to recreate them.
 
+### Minor-version updates
+
+PostgreSQL ships a minor release (18.6 -> 18.7) roughly quarterly, and out
+of band for serious security fixes; they are listed at
+<https://www.postgresql.org/support/security/>. The `FROM` tag in
+`Dockerfile` pins the exact minor version, so an update is a one-line change
+to that tag, merged like any other change, then on each VM:
+
+```bash
+git pull
+podman compose up -d --build --force-recreate
+podman exec pg-db psql -U postgres -tAc 'SHOW server_version'
+```
+
+A minor update needs no `pg_upgrade` or dump/restore: the data directory and
+the pgBackRest repository carry over unchanged, and old backups remain
+restorable with the new image. The restart is a few seconds of downtime.
+
+Before merging, read the "Migration to Version 18.x" section of the release
+notes (<https://www.postgresql.org/docs/release/>). It sometimes asks for
+follow-up work after the restart -- typically `REINDEX` of indexes hit by a
+fixed bug, or rebuilding C-language extensions -- which only the person who
+knows the databases on that VM can judge. (Its advice about "incremental
+backups" refers to PostgreSQL's own `pg_basebackup --incremental`, not
+pgBackRest's incrementals, which are unaffected.)
+
 ## What each piece does
 
 | File | Role |
 |---|---|
 | `/root/VM.set` (not in the repo) | Written by IT when the VM is provisioned. The source of truth for the service account name, uid, and gid. |
 | `init.sh` | Host-level only: checks the service account against `VM.set`, finds this host's PostgreSQL config, sizes `/dev/shm` from RAM, installs podman + podman-compose, enables `podman-restart.service`, opens 5432 and 9187 in firewalld, creates `/data/postgres` and the `/service/shire` directories, generates missing password files, writes `.env`, reserves huge pages for PostgreSQL's shared memory. Idempotent; never deletes or overwrites anything. |
-| `Dockerfile` | `postgres:18` + pgBackRest, the service user, and the config/scripts below. One image for both containers. |
+| `Dockerfile` | `postgres:18.x` (exact minor version pinned) + pgBackRest, the service user, and the config/scripts below. One image for both containers. |
 | `compose.yaml` | Four services: `db` (PostgreSQL), `backup` (pgBackRest scheduler), `monitor` (PostgreSQL metrics endpoint) and `monitoring` (the VM's CPU, memory and disks). |
 | `postgres/postgresql.conf` | Server configuration shared by every host: defaults, then the host file, then the settings the framework depends on (listen on 5432, WAL archiving to pgBackRest, `pg_stat_statements`). |
 | `postgres/hosts/<hostname>.conf` | Per-host settings (memory sizing), one file per VM, named by short hostname. |
@@ -102,7 +128,7 @@ for the gadget monitor; `pg-service-vm` (published port 9110) reads the VM's
 
 ## Design choices
 
-**Stock image, minimal additions.** The image is the official `postgres:18`
+**Stock image, minimal additions.** The image is the official `postgres:18.x`
 plus the pgBackRest package. The stock entrypoint handles first-time
 `initdb`; it only does so when the data directory has no `PG_VERSION`, so an
 existing cluster is never re-initialized.
