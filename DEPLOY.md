@@ -85,7 +85,7 @@ pgBackRest's incrementals, which are unaffected.)
 | File | Role |
 |---|---|
 | `/root/VM.set` (not in the repo) | Written by IT when the VM is provisioned. The source of truth for the service account name, uid, and gid. |
-| `init.sh` | Host-level only: checks the service account against `VM.set`, finds this host's PostgreSQL config, sizes `/dev/shm` from RAM, installs podman + podman-compose, enables `podman-restart.service`, opens 5432 and 9187 in firewalld, creates `/data/postgres` and the `/service/shire` directories, generates missing password files, writes `.env`, reserves huge pages for PostgreSQL's shared memory. Idempotent; never deletes or overwrites anything. |
+| `init.sh` | Host-level only: checks the service account against `VM.set`, finds this host's PostgreSQL config, sizes `/dev/shm` from RAM, installs podman + podman-compose, enables `podman-restart.service` and makes it wait for NFS mounts at boot, opens 5432 and 9187 in firewalld, creates `/data/postgres` and the `/service/shire` directories, generates missing password files, writes `.env`, reserves huge pages for PostgreSQL's shared memory. Idempotent; never deletes or overwrites anything. |
 | `Dockerfile` | `postgres:18.x` (exact minor version pinned) + pgBackRest, the service user, and the config/scripts below. One image for both containers. |
 | `compose.yaml` | Four services: `db` (PostgreSQL), `backup` (pgBackRest scheduler), `monitor` (PostgreSQL metrics endpoint) and `monitoring` (the VM's CPU, memory and disks). |
 | `postgres/postgresql.conf` | Server configuration shared by every host: defaults, then the host file, then the settings the framework depends on (listen on 5432, WAL archiving to pgBackRest, `pg_stat_statements`). |
@@ -96,6 +96,7 @@ pgBackRest's incrementals, which are unaffected.)
 | `backup/pgbackrest.conf` | Backup repository location, retention, compression, async archiving. |
 | `backup/scheduler.sh` | backup entrypoint: nightly backups, weekly verify, monthly restore test. |
 | `backup/restore-test.sh` | Restores the latest backup to scratch space, replays WAL, checks every database, cleans up. |
+| `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts (see [Boot order](#boot-order)). |
 | `restore.sh` | Disaster recovery: rebuilds `/data/postgres` from the backup repository. |
 | `monitor/exporter.py`, `monitor/metrics.sql` | Metrics endpoint on port 9187 for the gadget monitor; see `MONITORING.md`. |
 | `monitor/custom/` | Deployment-specific metric queries (empty in the template). |
@@ -219,7 +220,8 @@ stops with an error, and so would the image build and PostgreSQL itself.
 - **podman-compose** (from EPEL, installed by `init.sh`) is the compose
   frontend behind `podman compose`.
 - **podman-restart.service** must be enabled for `restart: unless-stopped`
-  to survive a reboot. `init.sh` enables it.
+  to survive a reboot. `init.sh` enables it, and makes it wait for the VM's
+  NFS mounts (see [Boot order](#boot-order)).
 - **firewalld**: `init.sh` adds the `postgresql` service (5432/tcp) and the
   metrics endpoint (9187/tcp) to the default zone. To restrict which networks can connect, replace that with a
   rich rule or a zone with `--add-source` ranges. The service VM monitor's
@@ -229,6 +231,41 @@ stops with an error, and so would the image build and PostgreSQL itself.
   `nobody` there. Anything that touches it runs as the service account.
 - **SELinux** is configured by IT. If it is enforcing, the bind mounts may
   need relabeling (`:Z`) and NFS access may need the `virt_use_nfs` boolean.
+
+## Boot order
+
+At boot, `podman-restart.service` starts the containers. By default it waits
+only for the network, not for NFS. All three of `pg-db`, `pg-backup` and
+`pg-monitor` bind-mount paths on `/service/shire`; if a container starts
+before the share is mounted it fails, which fails the whole unit, and nothing
+retries it. This has happened on middle-earth-gpu and middle-earth-lsdb.
+
+So `init.sh` copies the drop-in
+`systemd/podman-restart.service.d/10-wait-for-network-mounts.conf` from this
+repo to `/etc/systemd/system/podman-restart.service.d/`, and stops if
+`systemctl show -p After podman-restart.service` doesn't then list
+`remote-fs.target`. That target is reached once every network mount in
+`/etc/fstab` is mounted, so it covers `/service/shire` and any other share
+without listing them. It is `Wants=`, not `Requires=`: if a mount fails,
+podman still tries to start the containers, as it would without the drop-in.
+To change it, edit the file in the repo and re-run `init.sh`.
+
+systemd leaves `nofail` and `noauto` fstab entries out of `remote-fs.target`,
+and doesn't know about shares mounted by autofs or by hand, so boot won't wait
+for those.
+
+After a reboot, check that the containers are back (`podman ps`) and that the
+journal has the mounts before podman:
+
+```bash
+journalctl -b -u service-shire.mount -u remote-fs.target -u podman-restart.service
+#   Mounted service-shire.mount ...
+#   Reached target remote-fs.target ...
+#   Starting podman-restart.service ...      <- must come after both lines above
+```
+
+If containers are missing after a boot, `systemctl status podman-restart.service`
+and `journalctl -b -u podman-restart` show what failed.
 
 ## Sizing
 
