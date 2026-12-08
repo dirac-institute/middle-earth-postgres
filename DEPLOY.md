@@ -85,7 +85,7 @@ pgBackRest's incrementals, which are unaffected.)
 | File | Role |
 |---|---|
 | `/root/VM.set` (not in the repo) | Written by IT when the VM is provisioned. The source of truth for the service account name, uid, and gid. |
-| `init.sh` | Host-level only: checks the service account against `VM.set`, finds this host's PostgreSQL config, sizes `/dev/shm` from RAM, installs podman + podman-compose, enables `podman-restart.service` and makes it wait for NFS mounts at boot, opens 5432 and 9187 in firewalld, creates `/data/postgres` and the `/service/shire` directories, generates missing password files, writes `.env`, reserves huge pages for PostgreSQL's shared memory. Idempotent; never deletes or overwrites anything. |
+| `init.sh` | Host-level only: checks the service account against `VM.set`, finds this host's PostgreSQL config, sizes `/dev/shm` from RAM, installs podman + podman-compose and the PostgreSQL 18 client (`postgresql18`: psql, pg_dump, ...), enables `podman-restart.service` and makes it wait for NFS mounts at boot, opens 5432 and 9187 in firewalld, creates `/data/postgres` and the `/service/shire` directories, generates missing password files, writes `.env`, reserves huge pages for PostgreSQL's shared memory. Idempotent; never deletes or overwrites anything. |
 | `Dockerfile` | `postgres:18.x` (exact minor version pinned) + pgBackRest, the service user, and the config/scripts below. One image for both containers. |
 | `compose.yaml` | Four services: `db` (PostgreSQL), `backup` (pgBackRest scheduler), `monitor` (PostgreSQL metrics endpoint) and `monitoring` (the VM's CPU, memory and disks). |
 | `postgres/postgresql.conf` | Server configuration shared by every host: defaults, then the host file, then the settings the framework depends on (listen on 5432, WAL archiving to pgBackRest, `pg_stat_statements`). |
@@ -219,6 +219,11 @@ stops with an error, and so would the image build and PostgreSQL itself.
 
 - **podman-compose** (from EPEL, installed by `init.sh`) is the compose
   frontend behind `podman compose`.
+- **postgresql18** (from AppStream, installed by `init.sh`) puts the
+  PostgreSQL 18 client tools (`psql`, `pg_dump`, `pg_isready`, ...) on the
+  host, so you can connect without `podman exec`. It conflicts with other
+  PostgreSQL client packages; if one is already installed, `init.sh` warns
+  and leaves it alone.
 - **podman-restart.service** must be enabled for `restart: unless-stopped`
   to survive a reboot. `init.sh` enables it, and makes it wait for the VM's
   NFS mounts (see [Boot order](#boot-order)).

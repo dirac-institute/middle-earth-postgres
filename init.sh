@@ -8,7 +8,7 @@
 #
 # Only host-level concerns live here: checking the service account (from
 # IT's /root/VM.set), finding this host's PostgreSQL config, podman packages
-# and their boot order (start after NFS mounts),
+# and their boot order (start after NFS mounts), the PostgreSQL 18 client,
 # the firewall rule, creating the (empty) directories the containers mount,
 # generating any missing password files, .env, and reserving huge pages for
 # PostgreSQL's shared memory.
@@ -113,6 +113,20 @@ else
     echo "  ok   podman and podman-compose already installed"
 fi
 podman --version
+
+# PostgreSQL 18 client tools (psql, pg_dump, pg_isready, ...) on the host,
+# matching the server's major version, for connecting without going through
+# the container. Only the client: the server runs in the container.
+if rpm -q postgresql18 >/dev/null 2>&1; then
+    echo "  ok   postgresql18 client already installed"
+elif dnf install -y postgresql18; then
+    echo "  ok   installed postgresql18 client"
+else
+    # postgresql18 conflicts with other PostgreSQL client packages
+    # (e.g. postgresql 16); this script won't remove them.
+    warn "could not install the postgresql18 client package (another PostgreSQL client installed?)"
+fi
+psql --version 2>/dev/null || true
 
 # A compose restart policy only survives reboot if this unit is enabled.
 systemctl enable --now podman-restart.service >/dev/null 2>&1 \
